@@ -5,23 +5,37 @@ import (
 
 	api "github.com/codercollo/prolog/api/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 )
 
-// Dependencies for the gRPC server
+// Config holds the dependencies required to initialize the gRPC server.
 type Config struct {
-	CommitLog CommitLog
+	CommitLog  CommitLog
+	Authorizer Authorizer
 }
 
-// Ensure grpcServer implements api.LogServer at compile time
+// Authorizer enforces access control decisions for a subject, object, and action.
+type Authorizer interface {
+	Authorize(subject, object, action string) error
+}
+
+const (
+	objectWildcard = "*"
+	produceAction  = "produce"
+	consumeAction  = "consume"
+)
+
+// Ensure grpcServer implements api.LogServer at compile time.
 var _ api.LogServer = (*grpcServer)(nil)
 
-// grpcServer implements the Log gRPC service
 type grpcServer struct {
 	api.UnimplementedLogServer
 	*Config
 }
 
-// newgrpcServer initializes a new grpcServer instance.
 func newgrpcServer(config *Config) (srv *grpcServer, err error) {
 	srv = &grpcServer{
 		Config: config,
@@ -30,10 +44,15 @@ func newgrpcServer(config *Config) (srv *grpcServer, err error) {
 	return srv, nil
 }
 
-// NewGRPCServer instantiate the service, create a gPRC server and
-// register your service to that server
-func NewGRPCServer(config *Config) (*grpc.Server, error) {
-	gsrv := grpc.NewServer()
+// NewGRPCServer instantiates the Log service, creates a gRPC server, and
+// registers the service on it.
+func NewGRPCServer(config *Config, opts ...grpc.ServerOption) (*grpc.Server, error) {
+	opts = append(opts,
+		grpc.StreamInterceptor(authenticateStreamServerInterceptor),
+		grpc.UnaryInterceptor(authenticateUnaryServerInterceptor),
+	)
+
+	gsrv := grpc.NewServer(opts...)
 	srv, err := newgrpcServer(config)
 	if err != nil {
 		return nil, err
@@ -43,9 +62,93 @@ func NewGRPCServer(config *Config) (*grpc.Server, error) {
 	return gsrv, nil
 }
 
-// Produce appends a single record to the commit log and returns its offset.
+func authenticateUnaryServerInterceptor(
+	ctx context.Context,
+	req any,
+	info *grpc.UnaryServerInfo,
+	handler grpc.UnaryHandler,
+) (any, error) {
+	ctx, err := authenticate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return handler(ctx, req)
+}
+
+func authenticateStreamServerInterceptor(
+	srv any,
+	ss grpc.ServerStream,
+	info *grpc.StreamServerInfo,
+	handler grpc.StreamHandler,
+) error {
+	ctx, err := authenticate(ss.Context())
+	if err != nil {
+		return err
+	}
+	return handler(srv, &wrappedStream{
+		ServerStream: ss,
+		ctx:          ctx,
+	})
+}
+
+type wrappedStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (w *wrappedStream) Context() context.Context {
+	return w.ctx
+}
+
+func authenticate(ctx context.Context) (context.Context, error) {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return ctx, status.New(
+			codes.Unknown,
+			"couldn't find peer info",
+		).Err()
+	}
+
+	if p.AuthInfo == nil {
+		return ctx, status.New(
+			codes.Unauthenticated,
+			"",
+		).Err()
+	}
+
+	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(tlsInfo.State.VerifiedChains) == 0 || len(tlsInfo.State.VerifiedChains[0]) == 0 {
+		return ctx, status.New(
+			codes.Unauthenticated,
+			"missing verified client certificate",
+		).Err()
+	}
+
+	subject := tlsInfo.State.VerifiedChains[0][0].Subject.CommonName
+	ctx = context.WithValue(ctx, subjectContextKey{}, subject)
+
+	return ctx, nil
+}
+
+func subject(ctx context.Context) string {
+	val, _ := ctx.Value(subjectContextKey{}).(string)
+	return val
+}
+
+type subjectContextKey struct{}
+
 func (s *grpcServer) Produce(ctx context.Context, req *api.ProduceRequest) (
 	*api.ProduceResponse, error) {
+	if s.Authorizer != nil {
+		if err := s.Authorizer.Authorize(
+			subject(ctx),
+			objectWildcard,
+			produceAction,
+		); err != nil {
+			return nil, err
+		}
+	}
+
 	offset, err := s.CommitLog.Append(req.Record)
 	if err != nil {
 		return nil, err
@@ -54,9 +157,18 @@ func (s *grpcServer) Produce(ctx context.Context, req *api.ProduceRequest) (
 	return &api.ProduceResponse{Offset: offset}, nil
 }
 
-// Consume reads a single record from the commit log at the requested offset.
 func (s *grpcServer) Consume(ctx context.Context, req *api.ConsumeRequest) (
 	*api.ConsumeResponse, error) {
+	if s.Authorizer != nil {
+		if err := s.Authorizer.Authorize(
+			subject(ctx),
+			objectWildcard,
+			consumeAction,
+		); err != nil {
+			return nil, err
+		}
+	}
+
 	record, err := s.CommitLog.Read(req.Offset)
 	if err != nil {
 		return nil, err
@@ -65,7 +177,6 @@ func (s *grpcServer) Consume(ctx context.Context, req *api.ConsumeRequest) (
 	return &api.ConsumeResponse{Record: record}, nil
 }
 
-// ProduceStream handles  bidirectional streaming to append records continuously
 func (s *grpcServer) ProduceStream(stream api.Log_ProduceStreamServer) error {
 	for {
 		req, err := stream.Recv()
@@ -84,7 +195,6 @@ func (s *grpcServer) ProduceStream(stream api.Log_ProduceStreamServer) error {
 	}
 }
 
-// ConsumeStream streams records sequentially to the client starting at the requested offset.
 func (s *grpcServer) ConsumeStream(req *api.ConsumeRequest, stream api.Log_ConsumeStreamServer) error {
 	for {
 		select {
@@ -109,7 +219,7 @@ func (s *grpcServer) ConsumeStream(req *api.ConsumeRequest, stream api.Log_Consu
 	}
 }
 
-// CommitLog defines the interface for appending and reading log records
+// CommitLog defines the interface for appending and reading log records.
 type CommitLog interface {
 	Append(*api.Record) (uint64, error)
 	Read(uint64) (*api.Record, error)

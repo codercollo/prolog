@@ -8,25 +8,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestIndex verifies index creation, empty reads and file name retrieval
 func TestIndex(t *testing.T) {
-	// Create a temporary file for testing and remove it when done.
 	f, err := os.CreateTemp(os.TempDir(), "index_test")
 	require.NoError(t, err)
 	defer os.Remove(f.Name())
 
-	// Configure a 1024-byte max index size and initialize the index.
 	c := Config{}
 	c.Segment.MaxIndexBytes = 1024
 	idx, err := newIndex(f, c)
 	require.NoError(t, err)
 
-	// Verify reading from an empty index returns an error and Name matches the file.
 	_, _, err = idx.Read(-1)
 	require.Error(t, err)
 	require.Equal(t, f.Name(), idx.Name())
 
-	// Define sample offset and position entries for read/write assertions.
 	entries := []struct {
 		Off uint32
 		Pos uint64
@@ -58,5 +53,4 @@ func TestIndex(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint32(1), off)
 	require.Equal(t, entries[1].Pos, pos)
-
 }

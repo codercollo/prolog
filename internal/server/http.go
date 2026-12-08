@@ -7,12 +7,11 @@ import (
 	"github.com/gorilla/mux"
 )
 
-// httpServer wraps the log for HTTP handlers.
 type httpServer struct {
 	Log *Log
 }
 
-// ProduceRequest holds the record to append.
+// ProduceRequest holds the record to append to the log.
 type ProduceRequest struct {
 	Record Record `json:"record"`
 }
@@ -22,17 +21,17 @@ type ProduceResponse struct {
 	Offset uint64 `json:"offset"`
 }
 
-// ConsumeResponse specifies the offset to record.
+// ConsumeRequest specifies the offset of the record to read.
 type ConsumeRequest struct {
 	Offset uint64 `json:"offset"`
 }
 
-// ConsumeResponse returns the requestes record.
+// ConsumeResponse returns the requested record.
 type ConsumeResponse struct {
 	Record Record `json:"record"`
 }
 
-// NewHTTPServer configures routes and returns a new HTTP server
+// NewHTTPServer configures routes and returns a new HTTP server listening on addr.
 func NewHTTPServer(addr string) *http.Server {
 	httpsrv := newHTTPServer()
 	r := mux.NewRouter()
@@ -45,17 +44,12 @@ func NewHTTPServer(addr string) *http.Server {
 	}
 }
 
-// newHTTPServer initializes a httpServer with a new log.
 func newHTTPServer() *httpServer {
 	return &httpServer{
 		Log: NewLog(),
 	}
 }
 
-// handleProduce implements unmarshalling the request to a struct,
-// using that struct to produce to the log and getting the offset that
-// the log stored the record under, and unmarshalling and writing the
-// result to the response.
 func (s *httpServer) handleProduce(w http.ResponseWriter, r *http.Request) {
 	var req ProduceRequest
 	err := json.NewDecoder(r.Body).Decode(&req)
@@ -78,7 +72,6 @@ func (s *httpServer) handleProduce(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleConsume reads a record from the log by offset and writes it to the response.
 func (s *httpServer) handleConsume(w http.ResponseWriter, r *http.Request) {
 	var req ConsumeRequest
 	err := json.NewDecoder(r.Body).Decode(&req)

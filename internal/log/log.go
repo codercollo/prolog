@@ -1,9 +1,7 @@
-// log manages the list fo segments
 package log
 
 import (
 	"io"
-	"io/ioutil"
 	"os"
 	"path"
 	"sort"
@@ -14,10 +12,8 @@ import (
 	api "github.com/codercollo/prolog/api/v1"
 )
 
-// Log consists of a list of segments and
-// a pointer to the active segment to append
-// writes to
-
+// Log manages a sequence of append-only segments, directing writes to the
+// active segment.
 type Log struct {
 	mu sync.RWMutex
 
@@ -28,9 +24,8 @@ type Log struct {
 	segments      []*segment
 }
 
-// NewLog we first set defaults for the
-// configs the caller didn't specify
-// creates a log instance.
+// NewLog creates a log instance in dir, applying default segment sizes if
+// unspecified in c.
 func NewLog(dir string, c Config) (*Log, error) {
 	if c.Segment.MaxStoreBytes == 0 {
 		c.Segment.MaxStoreBytes = 1024
@@ -46,16 +41,12 @@ func NewLog(dir string, c Config) (*Log, error) {
 	return l, l.setup()
 }
 
-// setup initializes the log by loading existing
-// segments from disk or adding a new segment if none exist.
 func (l *Log) setup() error {
-	// Fetch the list of segment files on disk
-	files, err := ioutil.ReadDir(l.Dir)
+	files, err := os.ReadDir(l.Dir)
 	if err != nil {
 		return err
 	}
 
-	// Parse base offsets from filenames
 	var baseOffsets []uint64
 	for _, file := range files {
 		offStr := strings.TrimSuffix(
@@ -65,21 +56,18 @@ func (l *Log) setup() error {
 		baseOffsets = append(baseOffsets, off)
 	}
 
-	// Sort offsets in ascending order
 	sort.Slice(baseOffsets, func(i, j int) bool {
 		return baseOffsets[i] < baseOffsets[j]
 	})
 
-	// Create segments from sorted offsets
 	for i := 0; i < len(baseOffsets); i++ {
 		if err = l.newSegment(baseOffsets[i]); err != nil {
 			return err
 		}
-
+		// baseOffsets contains duplicates for both .index and .store files.
 		i++
 	}
 
-	// Bootstraping the initial segment if no existing segments were found
 	if l.segments == nil {
 		if err = l.newSegment(l.Config.Segment.InitialOffset); err != nil {
 			return err
@@ -89,9 +77,8 @@ func (l *Log) setup() error {
 	return nil
 }
 
-// Append appends a record to the log. We append the record
-// to the active segment. If the segment is at max size
-// then we make a new active segment.
+// Append writes a record to the active segment and rolls over to a new segment
+// if the active segment reaches its max size.
 func (l *Log) Append(record *api.Record) (uint64, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -108,7 +95,7 @@ func (l *Log) Append(record *api.Record) (uint64, error) {
 	return off, err
 }
 
-// Read reads the record stored at the given offset.
+// Read returns the record stored at the given offset.
 func (l *Log) Read(off uint64) (*api.Record, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -122,14 +109,12 @@ func (l *Log) Read(off uint64) (*api.Record, error) {
 	}
 	if s == nil || s.nextOffset <= off {
 		return nil, api.ErrOffsetOutOfRange{Offset: off}
-
 	}
 
 	return s.Read(off)
-
 }
 
-// Close  iterates over the segments and closes them
+// Close closes all segments in the log.
 func (l *Log) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -143,7 +128,7 @@ func (l *Log) Close() error {
 	return nil
 }
 
-// Remove closes the log and then removes its data
+// Remove closes the log and deletes its underlying directory.
 func (l *Log) Remove() error {
 	if err := l.Close(); err != nil {
 		return err
@@ -151,7 +136,7 @@ func (l *Log) Remove() error {
 	return os.RemoveAll(l.Dir)
 }
 
-// Reset removes the log and then creates a new log to replace it
+// Reset removes the existing log data and initializes a fresh log.
 func (l *Log) Reset() error {
 	if err := l.Remove(); err != nil {
 		return err
@@ -160,15 +145,14 @@ func (l *Log) Reset() error {
 	return l.setup()
 }
 
-// LowestOffset and HighestOffset methods tell us
-// the offset range stored in the log. Needed when
-// we work on supporting a replicated, coordinated cluster
+// LowestOffset returns the first offset stored in the log.
 func (l *Log) LowestOffset() (uint64, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.segments[0].baseOffset, nil
 }
 
+// HighestOffset returns the last offset stored in the log.
 func (l *Log) HighestOffset() (uint64, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -179,9 +163,7 @@ func (l *Log) HighestOffset() (uint64, error) {
 	return off - 1, nil
 }
 
-// Truncate removes all segments whose highest offset is lower than
-// lowest. We periodically call it to remove old segments whose data
-// we've processed and is not needed.
+// Truncate removes all segments whose highest offset is lower than lowest.
 func (l *Log) Truncate(lowest uint64) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -201,8 +183,6 @@ func (l *Log) Truncate(lowest uint64) error {
 	return nil
 }
 
-//
-
 type originReader struct {
 	*store
 	off int64
@@ -214,11 +194,8 @@ func (o *originReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Reader returns an io.Reader to read the whole log.
-// It uses an io.MultiReader call to concatenate the segments
-// stores. The segment stores are wrapped by the originReader
-// type, first to satisfy the io.Reader interface and to
-// ensure that we begin reading from the origin of the store and read its entire file
+// Reader returns an io.Reader that reads the entire log sequentially from start
+// to finish.
 func (l *Log) Reader() io.Reader {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -231,9 +208,6 @@ func (l *Log) Reader() io.Reader {
 	return io.MultiReader(readers...)
 }
 
-// newSegment creates a new segment, appends that segment to the log's
-// slice of segments and makes the new segment the active segment
-// so that subsequent append calls write to it.
 func (l *Log) newSegment(off uint64) error {
 	s, err := newSegment(l.Dir, off, l.Config)
 	if err != nil {

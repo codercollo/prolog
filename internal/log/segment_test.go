@@ -2,7 +2,6 @@ package log
 
 import (
 	"io"
-	"io/ioutil"
 	"os"
 	"testing"
 
@@ -10,11 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSegment tests that we can append a record to a segment
-// read  back the same record and eventually hit the configured
-// size for both the store and index.
 func TestSegment(t *testing.T) {
-	dir, _ := ioutil.TempDir("", "segment-test")
+	dir, _ := os.MkdirTemp("", "segment-test")
 	defer os.RemoveAll(dir)
 
 	want := &api.Record{
@@ -50,7 +46,7 @@ func TestSegment(t *testing.T) {
 	c.Segment.MaxStoreBytes = uint64(len(want.Value) * 3)
 	c.Segment.MaxIndexBytes = 1024
 
-	// Close the first segment to release the Windows memory-map lock on 16.index
+	// Close the first segment to release the Windows memory-map lock on 16.index.
 	require.NoError(t, s.Close())
 
 	s, err = newSegment(dir, 16, c)
@@ -66,6 +62,6 @@ func TestSegment(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, s.IsMaxed())
 
-	// Close the final segment so defer os.RemoveAll(dir) can delete the folder cleanly
+	// Close the final segment so defer os.RemoveAll(dir) can delete the folder cleanly.
 	require.NoError(t, s.Close())
 }
