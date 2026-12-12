@@ -127,9 +127,9 @@ func (s *segment) Close() error {
 
 // nearestMultiple returns the nearest and lesser multiple of k in j to ensure
 // we stay under the user's disk capacity.
-func nearestMultiple(j, k uint64) uint64 {
-	if j >= 0 {
-		return (j / k) * k
-	}
-	return ((j - k + 1) / k) * k
-}
+// func nearestMultiple(j, k uint64) uint64 {
+// 	if j >= 0 {
+// 		return (j / k) * k
+// 	}
+// 	return ((j - k + 1) / k) * k
+// }
